@@ -415,12 +415,19 @@ async function listProjectTasks(pid, filter) {
   if (filter.status) q = q.eq('status', filter.status);
   if (filter.location) q = q.ilike('location_text', `%${String(filter.location).replace(/[%,]/g, '')}%`);
   if (filter.list_id) q = q.eq('punch_list_id', filter.list_id);
+  if (filter.type) q = q.eq('type', filter.type);
   let rows = await val(q.order('created_at', { ascending: false }));
-  if (filter.tag || filter.company) {
+  if (filter.tag || filter.company || filter.assignee) {
     const ids = rows.map(x => x.id);
     if (!ids.length) return [];
     if (filter.tag) {
       const links = await val(db.from('task_tags').select('task_id').in('task_id', ids).eq('tag_id', filter.tag));
+      const allowed = new Set(links.map(x => x.task_id));
+      rows = rows.filter(x => allowed.has(x.id));
+    }
+    // assignee filter: keep tasks linked to that user
+    if (filter.assignee) {
+      const links = await val(db.from('task_assignees').select('task_id').in('task_id', ids).eq('user_id', filter.assignee));
       const allowed = new Set(links.map(x => x.task_id));
       rows = rows.filter(x => allowed.has(x.id));
     }
@@ -441,7 +448,6 @@ async function listProjectTasks(pid, filter) {
   }
   return rows;
 }
-
 // 12. TASK CRUD AND STATUS WORKFLOW
 // Create, view, update, advance, or archive issues pinned to construction sheets.
 // GET /api/projects/:pid/tasks — list tasks matching the request query filters.
