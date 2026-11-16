@@ -26,9 +26,10 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import multer from 'multer';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import { createClient } from '@supabase/supabase-js';
+import { renderReport } from './report.js';
 import { ROLES, MAX_FILE_BYTES, can, assertRule, validateTask, canTransition, validateMarkup } from './rules.js';
 
 
@@ -448,6 +449,7 @@ async function listProjectTasks(pid, filter) {
   }
   return rows;
 }
+
 // 12. TASK CRUD AND STATUS WORKFLOW
 // Create, view, update, advance, or archive issues pinned to construction sheets.
 // GET /api/projects/:pid/tasks — list tasks matching the request query filters.
@@ -554,6 +556,34 @@ app.post('/api/tasks/:tid/comments', wrap(async (req, res) => {
   res.status(201).json({ ok: true })
 }));
 
+// 13b. BOOKMARKS
+// Each user can save tasks for quick access. Bookmarks are private to that user.
+// GET /api/projects/:pid/bookmarks — the current user's bookmarked tasks in this
+// project, newest bookmark first.
+app.get('/api/projects/:pid/bookmarks', wrap(async (req, res) => {
+  await membership(req.params.pid, req.user);
+  const marks = await val(db.from('bookmarks').select('task_id,created_at').eq('user_id', req.user.id).order('created_at', { ascending: false }));
+  if (!marks.length) return res.json([]);
+  const sheets = await val(db.from('sheets').select('id').eq('project_id', req.params.pid).eq('removed', false));
+  if (!sheets.length) return res.json([]);
+  const rows = await val(db.from('tasks').select('*').in('id', marks.map(x => x.task_id)).in('sheet_id', sheets.map(x => x.id)));
+  // keep the bookmark order, the in() query doesn't
+  const order = new Map(marks.map((m, i) => [m.task_id, i]));
+  res.json(rows.sort((a, b) => order.get(a.id) - order.get(b.id)))
+}));
+// POST /api/tasks/:tid/bookmark — save a task (any project member can view, so any can bookmark).
+app.post('/api/tasks/:tid/bookmark', wrap(async (req, res) => {
+  const t = await task(req.params.tid, req.user);
+  await val(db.from('bookmarks').upsert({ user_id: req.user.id, task_id: t.id }, { onConflict: 'user_id,task_id' }));
+  res.status(201).json({ ok: true })
+}));
+// DELETE /api/tasks/:tid/bookmark — remove it again.
+app.delete('/api/tasks/:tid/bookmark', wrap(async (req, res) => {
+  const t = await task(req.params.tid, req.user);
+  await val(db.from('bookmarks').delete().eq('user_id', req.user.id).eq('task_id', t.id));
+  res.json({ ok: true })
+}));
+
 // 14. TASK PHOTO UPLOAD AND DOWNLOAD
 // Validate real image contents, save originals, and serve authorized viewers.
 // POST /api/tasks/:tid/photos — accept JPEG, PNG, or WebP images marked as
@@ -633,105 +663,48 @@ app.post('/api/markups/:mid/publish', wrap(async (req, res) => {
 
 
 // 16. PDF REPORT GENERATION
-// Build a portable one-task-per-page PDF with the source drawing and pin.
-// Export structured, standalone task PDFs (one task/page). Source sheet is embedded, not a browser screenshot.
-// Draw short printable text at a precise PDF page position.
-// Unsupported characters are replaced so the built-in font does not error.
-function text(page, t, x, y, size = 9, font, color = rgb(.11, .17, .27), maxChars = 100) {
-  page.drawText(String(t ?? '').replace(/[^\x20-\x7e]/g, ' ').slice(0, maxChars), { x, y, size, font, color });
-}
-// Create a new PDF and loop over tasks. Each task gets a page containing
-// metadata, a drawing preview with the pin, a description, and up to 4 photos.
-async function buildReport(pid, tasks) {
-  const pdf = await PDFDocument.create();
-  const regular = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  for (const t of tasks) {
-    const page = pdf.addPage([612, 792]);
-    page.drawRectangle({ x: 0, y: 739, width: 612, height: 53, color: rgb(.075, .15, .26) });
-    text(page, 'PUNCH LIST TASK REPORT', 34, 760, 14, bold, rgb(1, 1, 1));
-    text(page, t.title, 34, 709, 16, bold, undefined, 68);
-    const s = await one(db.from('sheets').select('*').eq('id', t.sheet_id));
-    const names = await one(db.from('punch_lists').select('name').eq('id', t.punch_list_id || '00000000-0000-0000-0000-000000000000'));
-    const assoc = await hydrateTask(t);
-    const profileIds = assoc.assignees;
-    const people = profileIds.length ? await val(db.from('profiles').select('id,name').in('id', profileIds)) : [];
-    // Collect the labels/values printed in the report header.
-    const fields = [
-      ['Task ID', t.id.slice(0, 18)],
-      ['Sheet', s?.name || ''],
-      ['Status', t.status],
-      ['Type', t.type],
-      ['Location', t.location_text || '-'],
-      ['Punch list', names?.name || '-'],
-      ['Assignees', people.map(x => x.name).join(', ') || '-'],
-      ['Tags', assoc.tags.length + ' stamp(s)'],
-    ];
-    let y = 686;
-    for (const [key, value] of fields) {
-      text(page, key.toUpperCase(), 34, y, 8, regular, rgb(.4, .48, .59));
-      text(page, value, 125, y, 9, bold, undefined, 82);
-      y -= 16;
-    }
-    // Embed the original PDF drawing, scaled to fit, and draw the red task pin.
-    text(page, 'DRAWING / PIN LOCATION', 34, 540, 9, bold);
-    try {
-      const v = await currentVersion(t.sheet_id);
-      const data = Buffer.from(await storage('construction-sheets', v.storage_path));
-      const embedded = await pdf.embedPdf(data, [Math.min(t.pin_page, v.pages - 1)]);
-      const sheetPage = embedded[0];
-      const scale = Math.min(525 / sheetPage.width, 260 / sheetPage.height);
-      const w = sheetPage.width * scale, h = sheetPage.height * scale;
-      const x = 34 + (525 - w) / 2, y0 = 258 + (260 - h) / 2;
-      page.drawPage(sheetPage, { x, y: y0, width: w, height: h });
-      page.drawRectangle({ x, y: y0, width: w, height: h, borderColor: rgb(.65, .71, .78), borderWidth: 1 });
-      const px = x + t.pin_x * w, py = y0 + (1 - t.pin_y) * h;
-      page.drawCircle({ x: px, y: py, size: 7, color: rgb(.82, .18, .12) });
-      text(page, '!', px - 2.2, py - 3, 9, bold, rgb(1, 1, 1));
-    } catch (e) {
-      text(page, 'Drawing unavailable: ' + e.message, 34, 400, 10, regular);
-    }
-    // Wrap the description into short lines (maximum four displayed).
-    text(page, 'DESCRIPTION', 34, 237, 9, bold);
-    const words = (t.description || 'No additional description.').split(/\s+/);
-    let lines = [], line = '';
-    for (const w of words) {
-      if ((line + ' ' + w).length > 98) {
-        lines.push(line);
-        line = w
-      } else line = (line + ' ' + w).trim()
-    }
-    if (line) lines.push(line);
-    lines.slice(0, 4).forEach((l, i) => text(page, l, 34, 220 - i * 13, 9, regular));
-    // Include at most four photos; convert WebP to PNG for pdf-lib when needed.
-    const photos = assoc.photos.slice(0, 4);
-    if (photos.length) {
-      text(page, 'PHOTOS', 34, 146, 9, bold);
-      let px = 34;
-      for (const ph of photos) {
-        try {
-          const raw = Buffer.from(await storage('task-photos', ph.storage_path));
-          const safeImage = ph.mime === 'image/webp' ? await sharp(raw).png().toBuffer() : raw;
-          const img = ph.mime === 'image/jpeg' ? await pdf.embedJpg(safeImage) : await pdf.embedPng(safeImage);
-          const scale = Math.min(120 / img.width, 90 / img.height);
-          page.drawImage(img, { x: px, y: 47, width: img.width * scale, height: img.height * scale });
-          text(page, ph.role, px, 39, 7, regular);
-          px += 132;
-        } catch {
-        }
-      }
-    }
-    text(page, 'PunchList Studio  |  Standalone PDF report', 34, 18, 8, regular, rgb(.4, .45, .54));
-  }
-  return Buffer.from(await pdf.save());
+// This route only gathers the data. The page layout lives in report.js.
+// Collect names, tags, photos etc for each task, then hand it to renderReport.
+async function buildReport(pid, tasks, opts = {}) {
+  const project = await one(db.from('projects').select('name').eq('id', pid));
+  const sheetIds = [...new Set(tasks.map(t => t.sheet_id))];
+  const sheets = sheetIds.length ? await val(db.from('sheets').select('id,name').in('id', sheetIds)) : [];
+  const lists = await val(db.from('punch_lists').select('id,name').eq('project_id', pid));
+  const tagRows = await val(db.from('tags').select('id,label').eq('project_id', pid));
+  const full = [];
+  for (const t of tasks) full.push(await hydrateTask(t));
+  const ids = [...new Set(full.flatMap(t => t.assignees))];
+  const people = ids.length ? await val(db.from('profiles').select('id,name').in('id', ids)) : [];
+  const items = full.map(t => ({
+    task: t,
+    sheetName: sheets.find(x => x.id === t.sheet_id)?.name || '',
+    punchList: lists.find(x => x.id === t.punch_list_id)?.name || '',
+    assignees: t.assignees.map(id => people.find(p => p.id === id)?.name).filter(Boolean),
+    tags: t.tags.map(id => tagRows.find(x => x.id === id)?.label).filter(Boolean),
+    photos: opts.photos === false ? [] : t.photos,
+  }));
+  return renderReport({
+    items,
+    project: project?.name || '',
+    loaders: {
+      // latest version of the drawing, and the raw photo bytes, both from private storage
+      sheetPdf: async t => {
+        const v = await currentVersion(t.sheet_id);
+        return { bytes: Buffer.from(await storage('construction-sheets', v.storage_path)), pages: v.pages };
+      },
+      photo: async ph => Buffer.from(await storage('task-photos', ph.storage_path)),
+    },
+  });
 }
 // GET /api/projects/:pid/report — apply task filters, generate the PDF,
-// and send it as a downloadable file.
+// and send it as a downloadable file. Extra options: sheet_id (one sheet only)
+// and photos=false (leave photos out).
 app.get('/api/projects/:pid/report', wrap(async (req, res) => {
   await membership(req.params.pid, req.user, 'report');
-  const rows = await listProjectTasks(req.params.pid, req.query);
+  let rows = await listProjectTasks(req.params.pid, req.query);
+  if (req.query.sheet_id) rows = rows.filter(t => t.sheet_id === req.query.sheet_id);
   if (!rows.length) fail(404, 'No tasks match the selected filters');
-  const bytes = await buildReport(req.params.pid, rows);
+  const bytes = await buildReport(req.params.pid, rows, { photos: req.query.photos !== 'false' });
   res.set('Content-Disposition', 'attachment; filename="Punch_List_Task_Report.pdf"');
   res.type('application/pdf').send(bytes)
 }));
