@@ -39,6 +39,10 @@ class App extends React.Component{
  constructor(props){super(props);this.state={user:null,authEmail:'',authPassword:'',projects:[],projectId:null,overview:null,tab:'Inspect',sheetId:null,version:null,page:0,tasks:[],allTasks:[],selectedId:null,detail:null,markups:[],mode:'select',zoom:1,pin:null,draftTitle:'',draftDesc:'',draftType:'Issue',draftLocation:'',draftColor:'#64748b',draftList:'',draftAssignees:[],draftTags:[],draftWatchers:[],draftPage:0,draftFromList:false,filterStatus:'',filterLocation:'',filterTag:'',filterList:'',filterCompany:'',filterType:'',filterAssignee:'',showArchive:false,bookmarks:[],reportSheet:'',reportPhotos:true,busy:false,message:null,rectStart:null,rectEnd:null,markupText:'',modal:null};this.frame=null;this.handleDrawingDown=this.handleDrawingDown.bind(this);this.handleDrawingUp=this.handleDrawingUp.bind(this);this.changeFilters=this.changeFilters.bind(this)}
  componentDidMount(){window.addEventListener('pl:expired',()=>{clearToken();this.setState({user:null,detail:null,overview:null})});supabase.auth.getSession().then(({data})=>{if(data.session){rememberToken(data.session.access_token);this.bootstrap()}});this.authSub=supabase.auth.onAuthStateChange((_event,session)=>{rememberToken(session?.access_token||'')}).data.subscription;}
  componentWillUnmount(){this.authSub?.unsubscribe()}
+ tdist(t){return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY)}
+ pinchStart(e){if(e.touches.length===2){this._pd=this.tdist(e.touches);this._pz=this.state.zoom}}
+ pinchMove(e){if(e.touches.length===2&&this._pd)this.setState({zoom:Math.max(.55,Math.min(2.4,this._pz*this.tdist(e.touches)/this._pd))})}
+ componentDidUpdate(prev){const s=this.state;if(window.matchMedia&&window.matchMedia('(max-width:900px)').matches&&((s.selectedId&&s.selectedId!==prev.selectedId)||(s.pin&&!prev.pin)))document.querySelector('.detail-panel')?.scrollIntoView({behavior:'smooth',block:'start'})}
  notice(msg,type='success'){this.setState({message:{msg,type}});clearTimeout(this._notification);this._notification=setTimeout(()=>this.setState({message:null}),4400)}
  async run(fn){try{this.setState({busy:true});await fn();}catch(e){this.notice(e.message,'error');}finally{this.setState({busy:false})}}
  async bootstrap(){try{let u=await api('/auth/me');let projects=await api('/projects');this.setState({user:u,projects});if(projects.length)await this.pickProject(projects[0].id)}catch(e){clearToken();this.setState({user:null})}}
@@ -65,8 +69,8 @@ class App extends React.Component{
  photoUrl(id){return ''} // Photos use authenticated SecureImage
  async versionsMenu(){if(!this.state.sheetId)return;const vs=await api('/sheets/'+this.state.sheetId+'/versions');const v=prompt('Choose PDF version: '+vs.map(x=>'v'+x.version).join(', '),'');if(!v)return;let n=Number(v.replace(/^v/i,''));if(!vs.some(x=>x.version===n)){this.notice('Unknown version','error');return}this.setState({version:n,page:0});this.notice('Viewing v'+n+' (annotations follow current sheet)')}
  point(ev){const box=ev.currentTarget.getBoundingClientRect();return {x:Math.max(0,Math.min(1,(ev.clientX-box.left)/box.width)),y:Math.max(0,Math.min(1,(ev.clientY-box.top)/box.height))}}
- handleDrawingDown(ev){if(ev.target.closest('.pin-marker,.markup-chip'))return;if(this.state.mode==='rectangle'||this.state.mode==='line'){ev.preventDefault();const p=this.point(ev);this.setState({rectStart:p,rectEnd:p});return}}
- handleDrawingUp(ev){const {mode,rectStart,sheetId,page}=this.state;if(!sheetId)return;const p=this.point(ev);
+ handleDrawingDown(ev){if(ev.isPrimary===false||ev.target.closest('.pin-marker,.markup-chip'))return;if(this.state.mode==='rectangle'||this.state.mode==='line'){ev.preventDefault();ev.currentTarget.setPointerCapture?.(ev.pointerId);const p=this.point(ev);this.setState({rectStart:p,rectEnd:p});return}}
+ handleDrawingUp(ev){if(ev.isPrimary===false)return;const {mode,rectStart,sheetId,page}=this.state;if(!sheetId)return;const p=this.point(ev);
  if((mode==='rectangle'||mode==='line')&&rectStart){const geometry={type:mode,x:rectStart.x,y:rectStart.y,w:p.x-rectStart.x,h:p.y-rectStart.y};this.setState({rectStart:null,rectEnd:null});this.run(async()=>{await api('/markups',{method:'POST',body:JSON.stringify({sheet_id:sheetId,page,geometry,color:'#d97706'})});await this.refreshMarkups();this.notice('Private markup saved. Publish it to share.')});return}
  if(mode==='text'){let text=prompt('Text for private markup:');if(!text)return;this.run(async()=>{await api('/markups',{method:'POST',body:JSON.stringify({sheet_id:sheetId,page,geometry:{type:'text',x:p.x,y:p.y,text},color:'#b45309'})});await this.refreshMarkups();this.notice('Private markup saved')});return}
  if(mode==='pin'){this.setState({pin:p,draftTitle:'',draftDesc:'',draftType:this.state.draftFromList?'Planned Work':'Issue',draftLocation:'',draftColor:'#64748b',draftList:'',draftAssignees:[],draftWatchers:[],draftTags:[],selectedId:null,detail:null,draftPage:page});}
@@ -134,11 +138,11 @@ class App extends React.Component{
       g.type==='rectangle'?h('div',{key:item.id,className:'drawn-markup',style:{left:(g.w<0?g.x+g.w:g.x)*100+'%',top:(g.h<0?g.y+g.h:g.y)*100+'%',width:Math.abs(g.w)*100+'%',height:Math.abs(g.h)*100+'%',border:g.type==='rectangle'?'2px solid '+safeHex(item.color):'none',borderBottom:g.type==='line'?'3px solid '+safeHex(item.color):undefined,opacity:item.published?1:.6}},item.published?'':h('span',{className:'draft-corner'},'PRIVATE')):
      h('div',{key:item.id,className:'text-markup',style:{left:g.x*100+'%',top:g.y*100+'%',color:safeHex(item.color)}},g.text,item.published?'':' [private]');});
    const pinElements=ts.map(t=>h('button',{key:t.id,title:t.title+' — '+t.status,style:{left:t.pin_x*100+'%',top:t.pin_y*100+'%',background:safeHex(t.color)},className:'pin-marker '+statusClass(t.status)+(s.selectedId===t.id?' active':''),onClick:e=>{e.stopPropagation();this.pickTask(t.id)}},initials(t.title),h('span',{className:'pin-tooltip'},t.title)));
-   const imageLayer=sheet?h('div',{className:'sheet-image-layer',onMouseDown:this.handleDrawingDown,onMouseUp:e=>{if(s.mode==='rectangle'||s.mode==='line')this.handleDrawingUp(e)},onClick:e=>{if(s.mode==='pin'||s.mode==='text')this.handleDrawingUp(e)},style:{cursor:s.mode==='pin'||s.mode==='rectangle'||s.mode==='line'?'crosshair':'default'}},
+   const imageLayer=sheet?h('div',{className:'sheet-image-layer',onPointerDown:this.handleDrawingDown,onPointerUp:e=>{if(s.mode==='rectangle'||s.mode==='line')this.handleDrawingUp(e)},onClick:e=>{if(s.mode==='pin'||s.mode==='text')this.handleDrawingUp(e)},style:{cursor:s.mode==='pin'||s.mode==='rectangle'||s.mode==='line'?'crosshair':'default',touchAction:s.mode==='rectangle'||s.mode==='line'?'none':'auto'}},
        h(PdfCanvas,{sheetId:s.sheetId,version:s.version,page:s.page}),...markElements,...pinElements,
        s.pin?h('div',{className:'pin-marker pending',style:{left:s.pin.x*100+'%',top:s.pin.y*100+'%'}},'+'):null):null;
-   const viewer=sheet?h('div',{className:'drawing-scroll'},
-       h('div',{className:'drawing-viewport'},h('div',{className:'drawing-transform',style:{transform:'scale('+s.zoom+')'}},imageLayer)),
+   const viewer=sheet?h('div',{className:'drawing-scroll',onTouchStart:e=>this.pinchStart(e),onTouchMove:e=>this.pinchMove(e),onTouchEnd:e=>{if(e.touches.length<2)this._pd=0}},
+       h('div',{className:'drawing-viewport'},h('div',{className:'drawing-transform',style:{width:'calc(min(100%,900px) * '+s.zoom+')'}},imageLayer)),
        h('div',{className:'page-switch'},button('‹',()=>this.set('page',Math.max(0,s.page-1)),'tool-btn',s.page===0),h('span',null,'PAGE '+(s.page+1)),button('›',()=>this.run(async()=>{const vs=await api('/sheets/'+s.sheetId+'/versions');let v=vs.find(x=>x.version===(s.version||sheet.version));if(s.page+1>=v.pages){this.notice('Last page','error');return}this.set('page',s.page+1)}),'tool-btn')),
        h('div',{className:'drawing-footer'},h('span',null,'⊙ ',ts.length,' task pins on current page'),h('span',null,'PDF · scale-independent coordinates')))
        :empty('Select a sheet','Upload or select a PDF drawing to view, annotate, and pin issues.');
@@ -180,8 +184,8 @@ class App extends React.Component{
    const headers=['Task','Status','Type','Location','Sheet','Created',''];
    const rowsUI=rows.map(t=>h('tr',{key:t.id},
      h('td',null,h('strong',null,(s.bookmarks.some(b=>b.id===t.id)?'★ ':'')+t.title),h('small',{className:'table-id'},'#'+t.id.slice(0,8))),
-     h('td',null,badge(t.status)),h('td',null,t.type),h('td',null,t.location_text||'—'),
-     h('td',null,s.overview.sheets.find(x=>x.id===t.sheet_id)?.name||'Unknown'),h('td',null,fmt(t.created_at)),
+     h('td',{'data-label':'Status'},badge(t.status)),h('td',{'data-label':'Type'},t.type),h('td',{'data-label':'Location'},t.location_text||'—'),
+     h('td',{'data-label':'Sheet'},s.overview.sheets.find(x=>x.id===t.sheet_id)?.name||'Unknown'),h('td',{'data-label':'Created'},fmt(t.created_at)),
      h('td',null,button('View →',()=>{this.set('tab','Inspect');this.pickTask(t.id)},'btn tiny'))));
    return h('div',{className:'content-pane'},
       h('div',{className:'page-header'},h('div',null,h('div',{className:'eyebrow'},'QUALITY CONTROL'),h('h1',null,'Task register'),h('p',null,'All project issues, work assignments, and review statuses.')),button('＋ New task',()=>this.setState({tab:'Inspect',mode:'pin',draftFromList:true}),'btn primary',s.overview.role==='Collaborator')),
@@ -205,8 +209,8 @@ class App extends React.Component{
    const s=this.state,rows=s.bookmarks;
    const rowsUI=rows.map(t=>h('tr',{key:t.id},
      h('td',null,h('strong',null,t.title),h('small',{className:'table-id'},'#'+t.id.slice(0,8))),
-     h('td',null,badge(t.status)),h('td',null,t.type),
-     h('td',null,s.overview.sheets.find(x=>x.id===t.sheet_id)?.name||'Unknown'),
+     h('td',{'data-label':'Status'},badge(t.status)),h('td',{'data-label':'Type'},t.type),
+     h('td',{'data-label':'Sheet'},s.overview.sheets.find(x=>x.id===t.sheet_id)?.name||'Unknown'),
      h('td',null,button('View →',()=>{this.set('tab','Inspect');this.pickTask(t.id)},'btn tiny'),' ',button('Remove',()=>this.toggleBookmark(t.id),'btn tiny'))));
    return h('div',{className:'content-pane'},
      h('div',{className:'page-header'},h('div',null,h('div',{className:'eyebrow'},'SAVED'),h('h1',null,'Bookmarks'),h('p',null,'Tasks you saved for quick access. Only you can see these.'))),
@@ -218,8 +222,8 @@ class App extends React.Component{
  h('div',{className:'report-preview'},h('span',{className:'eyebrow'},'EXPORT PREVIEW'),h('div',{className:'paper'},h('div',{className:'paper-top'},'PUNCH LIST TASK REPORT'),h('h3',null,shown[0]?.title||'Inspection issue'),h('p',null,'Status · '+(shown[0]?.status||'Open')),h('div',{className:'paper-drawing'},h('span',null,'DRAWING PREVIEW'),h('span',{className:'mini-paper-pin'},'!')),h('span',{className:'paper-label'},'TASK DETAILS   /   ATTACHMENTS'),h('div',{className:'paper-lines'})),h('p',{className:'muted'},'Illustrative layout · Each exported page is generated from actual project data.'))))}
  teamView(){
   const o=this.state.overview,admin=o.role==='Admin';
-  const memberRows=o.members.map(m=>h('tr',{key:m.id},h('td',null,h('strong',null,m.name)),h('td',null,m.email),
-   h('td',null,admin&&m.id!==this.state.user.id?h('select',{value:m.role,onChange:e=>this.memberRole(m.id,e.target.value)},opt(ROLES.map(r=>({value:r,label:r})))):h('span',{className:'role-tag'},m.role))));
+  const memberRows=o.members.map(m=>h('tr',{key:m.id},h('td',null,h('strong',null,m.name)),h('td',{'data-label':'Email'},m.email),
+   h('td',{'data-label':'Role'},admin&&m.id!==this.state.user.id?h('select',{value:m.role,onChange:e=>this.memberRole(m.id,e.target.value)},opt(ROLES.map(r=>({value:r,label:r})))):h('span',{className:'role-tag'},m.role))));
   const membersCard=h('div',{className:'surface-card'},h('h2',null,'Members'),h('table',{className:'data-table'},h('thead',null,h('tr',null,['Member','Email','Project role'].map(x=>h('th',{key:x},x)))),h('tbody',null,memberRows)));
   const addForm=h('div',{className:'member-form'},labeled('Display name',h('input',{id:'member-name',placeholder:'Full name'})),labeled('Email address',h('input',{id:'member-email',type:'email',placeholder:'person@company.com'})),labeled('Initial password (new users)',h('input',{id:'member-password',type:'password',placeholder:'Minimum 8 characters'})),labeled('Permission role',h('select',{id:'member-role'},opt(ROLES.map(r=>({value:r,label:r}))))),button('Add / update member',()=>this.addMember(),'btn primary wide'));
   const addCard=h('div',{className:'surface-card'},h('h2',null,'Add a project member'),admin?addForm:h('div',{className:'read-only'},'Only Admins may manage project members.'),h('h3',null,'Permission summary'),h('p',{className:'muted small'},'Admin: full control · Power Collaborator: task editing, closure, markup publication, reports · Collaborator: comments/photos, assignments, and review submissions.'));
