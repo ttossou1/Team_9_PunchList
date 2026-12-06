@@ -11,7 +11,7 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
-        value: 22
+        value: "22"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY
@@ -20,17 +20,15 @@ services:
         sync: false
       - key: FRONTEND_ORIGIN # the website URL, no trailing slash
         sync: false
-
   - type: web
     name: punchlist-studio-web
     runtime: static
-    plan: free
     rootDir: PunchListStudio_Empty/frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
       - key: NODE_VERSION
-        value: 22
+        value: "22"
       - key: VITE_SUPABASE_URL
         sync: false
       - key: VITE_SUPABASE_PUBLISHABLE_KEY # the publishable key only
