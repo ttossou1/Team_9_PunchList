@@ -356,7 +356,8 @@ app.post('/api/projects/:pid/sheets', upload.single('file'), wrap(async (req, re
   await membership(pid, req.user, 'sheet');
   assertRule(req.file && req.file.buffer.length >= 5 && req.file.buffer.subarray(0, 5).toString() === '%PDF-', 'Valid PDF required');
   const pdf = await PDFDocument.load(req.file.buffer, { ignoreEncryption: false }).catch(() => fail(422, 'Unreadable PDF document'));
-  const pages = pdf.getPageCount();
+  let pages = 0;
+  try { pages = pdf.getPageCount(); } catch { /* damaged page tree: treated as unreadable below */ }
   assertRule(pages >= 1, 'PDF must contain at least one page');
   let s = null;
   if (req.body.sheet_id) {

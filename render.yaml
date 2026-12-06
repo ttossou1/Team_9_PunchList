@@ -1,0 +1,46 @@
+# Render Blueprint: deploys the API and the website on Render's free tier.
+# This file lives at the ROOT of the GitHub repo (next to the PunchListStudio_Empty folder).
+services:
+  - type: web
+    name: punchlist-studio-api
+    runtime: node
+    plan: free
+    rootDir: PunchListStudio_Empty/backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY # server only, never put this in the frontend
+        sync: false
+      - key: FRONTEND_ORIGIN # the website URL, no trailing slash
+        sync: false
+
+  - type: web
+    name: punchlist-studio-web
+    runtime: static
+    plan: free
+    rootDir: PunchListStudio_Empty/frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY # the publishable key only
+        sync: false
+      - key: VITE_API_BASE_URL # the API URL, no trailing slash
+        sync: false
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: same-origin
