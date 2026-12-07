@@ -108,9 +108,17 @@ export async function renderReport({ items, project, loaders, now = new Date() }
   async function sheetPage(task) {
     const k = task.sheet_id + ':' + (task.pin_page || 0);
     if (!sheetCache.has(k)) {
-      const { bytes, pages } = await loaders.sheetPdf(task);
-      const idx = clamp(task.pin_page || 0, 0, pages - 1);
-      sheetCache.set(k, (await pdf.embedPdf(bytes, [idx]))[0]);
+      let ep = null;
+      try {
+        const { bytes, pages } = await loaders.sheetPdf(task);
+        const idx = clamp(task.pin_page || 0, 0, pages - 1);
+        const src = await PDFDocument.load(bytes);
+        const pg = src.getPage(idx);
+        // a blank page has no content stream and pdf-lib only fails later, at save(), which killed the whole
+        // report with a 500. Skip those here so the task just shows "Drawing unavailable".
+        if (pg.node.Contents()) ep = await pdf.embedPage(pg);
+      } catch (e) { ep = null; }
+      sheetCache.set(k, ep);
     }
     return sheetCache.get(k);
   }

@@ -468,6 +468,8 @@ app.get('/api/tasks/:tid', wrap(async (req, res) => {
 app.post('/api/tasks', wrap(async (req, res) => {
   const data = validateTask(req.body);
   const s = await sheet(data.sheet_id, req.user, 'task_create');
+  // BR-06: the type must be one of this project's task types (same check PATCH already does)
+  assertRule(await one(db.from('task_types').select('id').eq('project_id', s.project_id).eq('name', data.type)), 'Invalid task type');
   const v = await currentVersion(s.id);
   assertRule((data.pin_page ?? 0) < v.pages, 'Pin page outside PDF');
   const body = {
